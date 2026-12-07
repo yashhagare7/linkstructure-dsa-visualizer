@@ -14,16 +14,6 @@ py linkedin_simulator.py
 python linkedin_simulator.py
 ```
 
-### 2. Run the Automated Unit Test Suite
-```bash
-py -m unittest test_linkedin_simulator.py -v
-```
-Output:
-```text
-Ran 16 tests in 0.002s
-OK
-```
-
 ### 3. Compile to a Single Standalone Windows `.exe`
 Package the entire simulator into an independent portable executable without background terminal windows:
 ```bash
