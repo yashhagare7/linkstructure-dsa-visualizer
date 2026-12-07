@@ -549,12 +549,11 @@ class LinkedInDSASimulator(tk.Tk):
         self._hover_xy            = None
         self._placeholder_map     = {}
         self._wrap_labels         = []
-        self._pending_swaps       = []
-        self._pending_popped      = None
         self._anim_token          = 0
         self._anim_finalize       = None
         self._prev_graph_coords   = {}
         self._prev_trie_traversed = []
+        self._chevron_t0          = time.perf_counter()
 
         self._configure_styles()
         self._build_layout()
@@ -1051,16 +1050,6 @@ class LinkedInDSASimulator(tk.Tk):
             fn = self._anim_finalize
             self._anim_finalize = None
             fn()
-        if getattr(self, "_pending_swaps", None):
-            for i, j in self._pending_swaps:
-                self.feed_engine.execute_single_swap(i, j)
-            self._pending_swaps.clear()
-            popped = getattr(self, "_pending_popped", None)
-            self._pending_popped = None
-            self._refresh_top_post_card(popped=popped)
-        elif self.current_tab == "feed" and hasattr(self, "feed_tree"):
-            self._refresh_top_post_card(popped=getattr(self, "_pending_popped", None))
-            self._pending_popped = None
 
     def _run_anim_stages(self, tab_name, stages, on_complete=None, finalize_fn=None, tick_ms=16):
         """Time-based (~60fps) sequential stage runner using time.perf_counter()."""
@@ -1084,11 +1073,13 @@ class LinkedInDSASimulator(tk.Tk):
             while idx < len(stages):
                 dur, draw_fn = stages[idx]
                 t = 1.0 if dur <= 0 else min(1.0, (now - stage_start) / dur)
-                draw_fn(t)
                 if t >= 1.0:
+                    if idx == len(stages) - 1:
+                        draw_fn(1.0)
+                    stage_start = stage_start + dur if dur > 0 else now
                     idx += 1
-                    stage_start = now
                 else:
+                    draw_fn(t)
                     self.active_animation = self.after(tick_ms, step)
                     return
 
@@ -1670,6 +1661,8 @@ class LinkedInDSASimulator(tk.Tk):
             if not ok:
                 return
         if self.graph_engine.remove_user(target):
+            self.cancel_active_animation()
+            self._stop_pulse()
             self._inc_ops()
             self.last_mutual_data = None
             self._refresh_user_combos()
@@ -1779,7 +1772,7 @@ class LinkedInDSASimulator(tk.Tk):
             (COLOR_YELLOW, "Shared Edges"),
         ]
         _, legend_h, _ = self._legend_dimensions(legend_items)
-        safe_top = 54 if has_banner else 36
+        safe_top = 52
         safe_bottom = max(54, legend_h - 10)
         cx = w / 2
         cy = safe_top + (h - safe_top - safe_bottom) / 2
@@ -1865,7 +1858,7 @@ class LinkedInDSASimulator(tk.Tk):
 
             if mutual_set:
                 for m in mutual_set:
-                    waves.append((m, (t * 1.3) % 1.0, COLOR_GREEN))
+                    waves.append((m, t, COLOR_GREEN))
                     bounce = 1.0 + 0.30 * (1.0 - ease_out_bounce(min(1.0, t * 1.15)))
                     scales[m] = bounce
                 banner = f"✓ MUTUAL DISCOVERY: {len(mutual_set)} Mutual(s) in O(min(deg(A), deg(B)))"
@@ -2067,9 +2060,9 @@ class LinkedInDSASimulator(tk.Tk):
                     self.canvas.create_line(x1, y1, x2, y2, fill=COLOR_BLUE, width=2.5, dash=(6, 3))
                 elif selected_a and selected_b:
                     if touches_a:
-                        self.canvas.create_line(x1, y1, x2, y2, fill="#0E7490", width=1.6)
+                        self.canvas.create_line(x1, y1, x2, y2, fill="#0369A1", width=1.6)
                     elif touches_b:
-                        self.canvas.create_line(x1, y1, x2, y2, fill="#3730A3", width=1.6)
+                        self.canvas.create_line(x1, y1, x2, y2, fill="#155E75", width=1.6)
                     else:
                         self.canvas.create_line(x1, y1, x2, y2, fill="#1E293B", width=1.2)
                 else:
@@ -2479,7 +2472,7 @@ class LinkedInDSASimulator(tk.Tk):
         ]
         legend_w, legend_h, _ = self._legend_dimensions(legend_items)
 
-        top_y = 92 if popped_post else (78 if banner_text else 64)
+        top_y = 78
         bottom_pad = max(112, legend_h + 24)
         pos = self._heap_positions(n, w, h, top_y=top_y, bottom_pad=bottom_pad)
 
@@ -2508,7 +2501,7 @@ class LinkedInDSASimulator(tk.Tk):
         if popped_post and pos:
             drift_x = min(96, w * 0.16) * (1.0 - popped_alpha)
             rx = max(radius + 18, pos[0][0] - drift_x)
-            ry = max(58, pos[0][1] - popped_y_offset * 0.55)
+            ry = max(56, pos[0][1] - popped_y_offset * 0.48)
             r_col = lerp_color(ENGINE_BG, COLOR_YELLOW, popped_alpha)
             f_col = lerp_color(ENGINE_BG, "#78350F", popped_alpha)
             t_col = lerp_color(ENGINE_BG, "#FFFFFF", popped_alpha)
@@ -2519,6 +2512,7 @@ class LinkedInDSASimulator(tk.Tk):
                                     font=("Consolas", 10, "bold"))
             self.canvas.create_text(rx, max(44, ry - radius - 10), text="★ POPPED",
                                     fill=r_col, font=("Consolas", 8, "bold"))
+            self._draw_shockwaves({}, [((rx, ry), 1.0 - popped_alpha, COLOR_YELLOW)])
 
         # Comparison Beam + Traveling Spark Indicator
         if comparison_pair and len(pos) > max(comparison_pair):
@@ -2780,8 +2774,6 @@ class LinkedInDSASimulator(tk.Tk):
             def fn(t):
                 y_off = ease_out_quart(t) * 34
                 alpha = max(0.0, 1.0 - t)
-                cw = self.canvas.winfo_width() or 600
-                waves = [((cw / 2, max(58, 92 - y_off * 0.55)), t, COLOR_YELLOW)]
                 if last_post is not None and last_idx > 0:
                     fly_t = max(0.0, (t - 0.18) / 0.82)
                     hidden = {0, last_idx} if fly_t > 0 else {0}
@@ -2794,7 +2786,7 @@ class LinkedInDSASimulator(tk.Tk):
 
                 self.draw_heap_tree(
                     popped_post=popped, popped_y_offset=y_off, popped_alpha=alpha,
-                    shockwaves=waves, override_nodes=pre_nodes,
+                    override_nodes=pre_nodes,
                     hidden_indices=hidden, flying_node=flying,
                     banner_text=banner,
                 )
@@ -3046,7 +3038,7 @@ class LinkedInDSASimulator(tk.Tk):
         avail_w = rail_x2 - rail_x1 - 24
         sp = max(34, min(46, int(w * 0.055)))
 
-        target_slots = max(2, min(4, max(n_items, 3)))
+        target_slots = 4
         bw = max(114, min(164, int((avail_w - (target_slots - 1) * sp) / target_slots)))
         bh = min(124, max(106, int(h * 0.25)))
         max_vis = max(1, int((avail_w + sp) // (bw + sp)))
@@ -3057,10 +3049,10 @@ class LinkedInDSASimulator(tk.Tk):
         py = max(135, (h - 70) / 2)
         return rail_x1, rail_x2, py, bw, bh, sp, start_x, max_vis
 
-    def draw_messaging_pipeline(self, incoming=None, in_off=0, in_scale=1.0,
-                                dequeued=None, out_off=0, out_scale=1.0,
-                                queue_shift=0.0, shockwaves=None, floating_tag=None,
-                                head_glow=False, new_tail_docked=False):
+    def draw_messaging_pipeline(self, incoming=None, in_x=None, in_scale=1.0, in_link_prog=1.0,
+                                dequeued=None, out_off=0, out_scale=1.0, out_alpha=1.0,
+                                sever_prog=None, queue_shift=0.0, shockwaves=None, floating_tag=None,
+                                head_glow=False, new_tail_docked=False, chevron_phase=0.0):
         if self.current_tab != "messaging":
             return
         self._begin_scene()
@@ -3086,24 +3078,20 @@ class LinkedInDSASimulator(tk.Tk):
         self.canvas.create_text(rail_x2 - 4, pipe_top - 16, text="[TAIL / ENQUEUE] ◀",
                                 fill=COLOR_BLUE, font=("Consolas", 9, "bold"), anchor="e")
 
-        # Subtle static conveyor chevrons along bottom rail
-        for ax in range(int(rail_x1 + 28), int(rail_x2 - 20), 68):
-            self.canvas.create_text(ax, pipe_bot + 14, text="◀", fill="#1E3A8A",
+        # Animated conveyor chevrons moving continuously left along bottom rail
+        step_x = 68
+        shift_x = (chevron_phase * step_x) % step_x
+        ax = rail_x1 + 28 + step_x - shift_x
+        while ax < rail_x2 - 16:
+            dist_norm = (ax - rail_x1) / max(1.0, rail_x2 - rail_x1)
+            c_col = lerp_color("#172554", "#1D4ED8", 0.35 + 0.65 * math.sin(dist_norm * math.pi))
+            self.canvas.create_text(ax, pipe_bot + 14, text="◀", fill=c_col,
                                     font=("Consolas", 10, "bold"))
-
-        self.hud_stats_lbl.config(
-            text=f"buffered={n}  ·  delivered={len(self.messaging_engine.delivered_history)}  ·  ops={self.op_counter}")
+            ax += step_x
 
         if n == 0 and not dequeued:
             self.canvas.create_text(w / 2, py, text="[ Pipeline Empty — Send a message to enqueue at Tail ]",
                                     fill=TEXT_DIM, font=("Segoe UI", 10))
-
-        # Dequeued card sliding out left
-        if dequeued:
-            dx = sx - out_off
-            self._draw_msg_card(dx, py, bw, bh, dequeued, highlighted=True, scale=out_scale)
-            self._draw_floating_badge(dx, py - bh / 2 - 16, "POPPED O(1)",
-                                      bg_col="#166534", fg_col=COLOR_GREEN, border_col=COLOR_GREEN)
 
         # Visible slice
         if n <= max_vis:
@@ -3120,9 +3108,14 @@ class LinkedInDSASimulator(tk.Tk):
             cy = py
             card_scale = 1.0
 
-            if incoming and msg.msg_id == incoming.msg_id:
-                cx = (w + bw) - in_off
+            if incoming and msg.msg_id == incoming.msg_id and in_x is not None:
+                cx = in_x
                 card_scale = in_scale
+                trail_fade = max(0.0, 1.0 - max(0.0, (in_link_prog - 0.35) / 0.65))
+                trail_start = min(w + bw, cx + bw * 0.9)
+                if trail_start > cx + 6 and trail_fade > 0.05:
+                    t_col = lerp_color(ENGINE_BG, COLOR_CYAN, trail_fade)
+                    self._draw_comet_beam(trail_start, py, cx + bw * 0.45, py, 1.0, t_col, width=2.4, head_r=3.5)
 
             is_head = (i == 0 and not dequeued)
             is_tail = (i == tail_idx and hidden_cnt == 0 and not dequeued)
@@ -3136,7 +3129,10 @@ class LinkedInDSASimulator(tk.Tk):
             card_centers.append((cx, cy, msg))
 
             # Persistent HEAD / TAIL pointer badges neatly inside the top rail
-            if is_head:
+            if is_head and is_tail:
+                self._draw_floating_badge(cx, cy - bh / 2 - 16, "HEAD / TAIL",
+                                          bg_col="#064E3B", fg_col=COLOR_GREEN, border_col=COLOR_BLUE)
+            elif is_head:
                 self._draw_floating_badge(cx, cy - bh / 2 - 16, "HEAD",
                                           bg_col="#064E3B", fg_col=COLOR_GREEN, border_col=COLOR_GREEN)
             elif is_tail:
@@ -3146,16 +3142,46 @@ class LinkedInDSASimulator(tk.Tk):
             # Doubly-Linked List Pointers (next / prev)
             if i > 0:
                 prev_x = card_centers[i - 1][0]
-                if not (incoming and msg.msg_id == incoming.msg_id):
+                is_inc = bool(incoming and msg.msg_id == incoming.msg_id)
+                link_p = in_link_prog if is_inc else 1.0
+                if link_p > 0.05:
                     lx1 = prev_x + (bw * 0.5) + 3
                     lx2 = cx - (bw * 0.5) - 3
-                    if lx2 - lx1 >= 12:
-                        self.canvas.create_line(lx1, py - 5, lx2, py - 5,
+                    if lx2 - lx1 >= 10:
+                        ex2 = lerp(lx1, lx2, link_p)
+                        ex1 = lerp(lx2, lx1, link_p)
+                        self.canvas.create_line(lx1, py - 5, ex2, py - 5,
                                                 fill=COLOR_YELLOW, width=2, arrow=tk.LAST,
                                                 arrowshape=(7, 9, 3))
-                        self.canvas.create_line(lx2, py + 5, lx1, py + 5,
+                        self.canvas.create_line(lx2, py + 5, ex1, py + 5,
                                                 fill=COLOR_CYAN, width=2, arrow=tk.LAST,
                                                 arrowshape=(7, 9, 3))
+
+        # Dequeued card at HEAD (Phase 1 lift/sever or Phase 2 slide-out & fade)
+        if dequeued:
+            dx = sx - out_off
+            dy = py - 6.0 * out_alpha
+            self._draw_glow(dx, dy, bh * 0.45, COLOR_GREEN, 3, alpha=out_alpha)
+            self._draw_msg_card(dx, dy, bw, bh, dequeued, highlighted=True, scale=out_scale, alpha=out_alpha)
+            if out_alpha > 0.25:
+                b_fg = lerp_color(ENGINE_BG, COLOR_GREEN, out_alpha)
+                b_bg = lerp_color(ENGINE_BG, "#166534", out_alpha)
+                self._draw_floating_badge(dx, dy - (bh * out_scale) / 2 - 16,
+                                          "HEAD -> POP" if head_glow else "POPPED O(1)",
+                                          bg_col=b_bg, fg_col=b_fg, border_col=b_fg)
+            # Severing DLL pointer between dequeued head and new head (vis_items[0])
+            if sever_prog is not None and card_centers:
+                nx = card_centers[0][0]
+                lx1 = dx + (bw * out_scale * 0.5) + 3
+                lx2 = nx - (bw * 0.5) - 3
+                if lx2 - lx1 >= 10 and sever_prog < 0.95:
+                    mx = (lx1 + lx2) / 2
+                    scol = lerp_color(COLOR_YELLOW, COLOR_RED, min(1.0, sever_prog * 1.4))
+                    scol = lerp_color(scol, ENGINE_BG, max(0.0, (sever_prog - 0.5) * 2.0))
+                    cut = ease_out_quart(sever_prog)
+                    self.canvas.create_line(lx1, py, lerp(mx, lx1, cut), py, fill=scol, width=2.4)
+                    self.canvas.create_line(lx2, py, lerp(mx, lx2, cut), py, fill=scol, width=2.4)
+                    self._draw_particle(mx, py, 3.6, COLOR_RED, halo=True, alpha=1.0 - sever_prog)
 
         if hidden_cnt > 0:
             last_cx = card_centers[-1][0] if card_centers else sx
@@ -3163,12 +3189,7 @@ class LinkedInDSASimulator(tk.Tk):
             self._draw_floating_badge(hx, py, f"+{hidden_cnt} more",
                                       bg_col="#1E293B", fg_col=COLOR_BLUE, border_col=COLOR_BLUE)
 
-        if shockwaves:
-            for sx_pos, s_t, s_col in shockwaves:
-                r = 20 + s_t * 42
-                self.canvas.create_oval(sx_pos[0] - r, sx_pos[1] - r,
-                                        sx_pos[0] + r, sx_pos[1] + r,
-                                        outline=s_col, width=max(1, int(3 * (1 - s_t))))
+        self._draw_shockwaves({}, shockwaves)
 
         if floating_tag:
             fx, fy, f_text, f_col = floating_tag
@@ -3181,133 +3202,149 @@ class LinkedInDSASimulator(tk.Tk):
         ])
         self._end_scene()
 
-    def _draw_msg_card(self, x, y, w, h, msg, highlighted=False, scale=1.0):
+    def _draw_msg_card(self, x, y, w, h, msg, highlighted=False, scale=1.0, alpha=1.0):
         cw, ch = w * scale, h * scale
         x1, y1, x2, y2 = x - cw / 2, y - ch / 2, x + cw / 2, y + ch / 2
-        bc = COLOR_YELLOW if highlighted else msg.color
+        bc = lerp_color(ENGINE_BG, COLOR_YELLOW if highlighted else msg.color, alpha)
+        fill_c = lerp_color(ENGINE_BG, ENGINE_CARD, alpha)
+        hdr_c = lerp_color(ENGINE_BG, msg.color, alpha)
         hdr_h = 22 * scale
 
-        self._create_rounded_rect(x1, y1, x2, y2, r=8, fill=ENGINE_CARD, outline=bc, width=2.2)
-        self._create_rounded_rect(x1 + 3, y1 + 3, x2 - 3, y1 + hdr_h, r=5, fill=msg.color, outline="")
+        self._create_rounded_rect(x1, y1, x2, y2, r=8, fill=fill_c, outline=bc, width=2.2)
+        self._create_rounded_rect(x1 + 3, y1 + 3, x2 - 3, y1 + hdr_h, r=5, fill=hdr_c, outline="")
 
         id_fs = max(7, int(8 * scale))
+        txt_w = lerp_color(ENGINE_BG, "#FFFFFF", alpha)
+        txt_ts = lerp_color(ENGINE_BG, "#F8FAFC", alpha)
+        txt_cyn = lerp_color(ENGINE_BG, COLOR_CYAN, alpha)
+        txt_brt = lerp_color(ENGINE_BG, TEXT_BRIGHT, alpha)
+
         self.canvas.create_text(x1 + 8 * scale, y1 + hdr_h / 2 + 1, text=f"#{msg.msg_id}",
-                                fill="#FFFFFF", font=("Consolas", id_fs, "bold"), anchor="w")
+                                fill=txt_w, font=("Consolas", id_fs, "bold"), anchor="w")
         if scale >= 0.72:
             self.canvas.create_text(x2 - 8 * scale, y1 + hdr_h / 2 + 1, text=msg.timestamp,
-                                    fill="#F8FAFC", font=("Consolas", 7), anchor="e")
+                                    fill=txt_ts, font=("Consolas", 7), anchor="e")
 
         sender_txt = msg.sender if len(msg.sender) <= 18 else msg.sender[:16] + "…"
         self.canvas.create_text(x1 + 8 * scale, y1 + hdr_h + 12 * scale, text=sender_txt,
-                                fill=COLOR_CYAN, font=("Segoe UI", max(7, int(8 * scale)), "bold"), anchor="w")
+                                fill=txt_cyn, font=("Segoe UI", max(7, int(8 * scale)), "bold"), anchor="w")
 
         if scale >= 0.72:
             max_chars = 48
             short = msg.text if len(msg.text) <= max_chars else msg.text[:max_chars - 3] + "…"
             self.canvas.create_text(x1 + 8 * scale, y1 + hdr_h + 23 * scale, text=short,
-                                    fill=TEXT_BRIGHT, font=("Segoe UI", 8),
+                                    fill=txt_brt, font=("Segoe UI", 8),
                                     width=max(60, cw - 16 * scale), anchor="nw")
 
-        self._add_hitbox(
-            "rect", (x1, y1, x2, y2), "msg_card", msg,
-            f"Packet #{msg.msg_id}  ·  {msg.sender}",
-            [f"Time: {msg.timestamp}", f"\"{msg.text[:90]}\""],
-        )
+        if alpha > 0.35:
+            self._add_hitbox(
+                "rect", (x1, y1, x2, y2), "msg_card", msg,
+                f"Packet #{msg.msg_id}  ·  {msg.sender}",
+                [f"Time: {msg.timestamp}", f"\"{msg.text[:90]}\""],
+            )
 
     # ---- Messaging Animations (Elastic Docking & Conveyor Slides) ------------
     def animate_enqueue(self, msg):
-        """Cinematic enqueue: packet flies into pipeline with spring dock."""
-        self.cancel_active_animation()
-        self._stop_pulse()
+        """Cinematic enqueue: packet flies into pipeline with comet trail, spring dock & growing DLL link."""
         w = self.canvas.winfo_width() or 600
         h = self.canvas.winfo_height() or 540
         items = list(self.messaging_engine.queue)
         _, _, py, bw, bh, sp, sx, max_vis = self._messaging_layout(w, h, len(items))
         tail = min(len(items) - 1, max_vis - 1)
         if len(items) > max_vis:
+            self.cancel_active_animation()
             self.draw_messaging_pipeline(new_tail_docked=True)
             self.status_lbl.config(text=f"▸  Msg #{msg.msg_id} enqueued at tail slot {len(items) - 1} in O(1).")
+            self._start_messaging_pulse()
             return
-        target = sx + tail * (bw + sp)
-        total = (w + bw) - target
-        FRAMES = 22
 
-        def step(f):
-            if self.current_tab != "messaging":
-                return
-            t = f / FRAMES
+        target_x = sx + tail * (bw + sp)
+        start_x = w + bw * 0.65
+
+        def draw_fly(t):
             eased_t = ease_out_back(t)
-            eased_scale = 1.0 + 0.14 * math.sin(t * math.pi)
-            in_pos = total * (1.0 - eased_t)
-            tag = (target, py - bh / 2 - 50 - t * 8, f"→ ENQUEUED #{msg.msg_id} [TAIL O(1)]", COLOR_CYAN)
+            cx = lerp(start_x, target_x, eased_t)
+            scale = 1.0 + 0.14 * math.sin(t * math.pi)
+            link_p = ease_out_quart(max(0.0, (t - 0.56) / 0.44))
+            waves = [((target_x, py), (t - 0.72) / 0.28, COLOR_BLUE)] if t > 0.72 else []
+            tag = (target_x, py - bh / 2 - 50 - t * 8, f"-> ENQUEUED #{msg.msg_id} [TAIL O(1)]", COLOR_CYAN)
+            chev = (time.perf_counter() - self._chevron_t0) * 0.9
+            self.draw_messaging_pipeline(
+                incoming=msg, in_x=cx, in_scale=scale, in_link_prog=link_p,
+                shockwaves=waves, floating_tag=tag if t > 0.18 else None,
+                new_tail_docked=(t >= 0.95), chevron_phase=chev,
+            )
 
-            waves = []
-            if f > FRAMES - 6:
-                waves = [((target, py), (f - (FRAMES - 6)) / 6.0, COLOR_BLUE)]
+        def done():
+            chev = (time.perf_counter() - self._chevron_t0) * 0.9
+            self.draw_messaging_pipeline(new_tail_docked=True, chevron_phase=chev)
+            self.status_lbl.config(text=f"▸  Msg #{msg.msg_id} docked at tail slot {tail}. O(1) append.")
+            self._start_messaging_pulse()
 
-            self.draw_messaging_pipeline(incoming=msg, in_off=total - in_pos,
-                                         in_scale=eased_scale, shockwaves=waves,
-                                         floating_tag=tag if f > 4 else None,
-                                         new_tail_docked=(f == FRAMES))
-            if f < FRAMES:
-                self.active_animation = self.after(24, lambda: step(f + 1))
-            else:
-                self.active_animation = None
-                self.draw_messaging_pipeline(new_tail_docked=True)
-                self.status_lbl.config(text=f"▸  Msg #{msg.msg_id} docked at tail slot {tail}. O(1) append.")
-
-        step(0)
+        self._run_anim_stages(
+            "messaging", [(0.52, draw_fly)],
+            on_complete=done, finalize_fn=self.draw_messaging_pipeline,
+        )
 
     def animate_dequeue(self, popped):
-        """Cinematic dequeue: head packet highlights, slides out, queue shifts left."""
-        self.cancel_active_animation()
-        self._stop_pulse()
+        """Cinematic dequeue: head lifts & severs link, glides out fading as queue shifts forward."""
         w = self.canvas.winfo_width() or 600
         h = self.canvas.winfo_height() or 540
         n = len(self.messaging_engine.queue)
         _, _, py, bw, bh, sp, sx, _ = self._messaging_layout(w, h, n + 1)
         total_shift = bw + sp
 
-        HEAD_FRAMES = 10
+        def draw_p1(t):
+            chev = (time.perf_counter() - self._chevron_t0) * 0.9
+            waves = [((sx, py), t, COLOR_GREEN)]
+            tag = (sx, py - bh / 2 - 50, f"<- DEQUEUEING #{popped.msg_id} [HEAD O(1)]", COLOR_GREEN)
+            self.draw_messaging_pipeline(
+                dequeued=popped, out_off=0.0, sever_prog=t,
+                queue_shift=total_shift, head_glow=True,
+                shockwaves=waves, floating_tag=tag, chevron_phase=chev,
+            )
 
-        def head_step(hf):
-            if self.current_tab != "messaging":
-                return
-            t = hf / HEAD_FRAMES
-            waves = [((sx, py), ease_out_quart(t), COLOR_GREEN)]
-            tag = (sx, py - bh / 2 - 50, f"← DEQUEUEING #{popped.msg_id} [HEAD O(1)]", COLOR_GREEN)
-            self.draw_messaging_pipeline(dequeued=popped, out_off=0, queue_shift=total_shift,
-                                         head_glow=True, shockwaves=waves, floating_tag=tag)
-            if hf < HEAD_FRAMES:
-                self.active_animation = self.after(24, lambda: head_step(hf + 1))
-            else:
-                slide_step(0)
-
-        SLIDE_FRAMES = 20
-
-        def slide_step(f):
-            if self.current_tab != "messaging":
-                return
-            t = f / SLIDE_FRAMES
+        def draw_p2(t):
+            chev = (time.perf_counter() - self._chevron_t0) * 0.9
             eased_t = ease_in_out_cubic(t)
             eased_out = ease_out_quart(t)
-            out_offset = (total_shift + 40) * eased_out
-            out_scale = max(0.5, 1.0 - t * 0.45)
+            out_offset = (total_shift + 48) * eased_out
+            out_scale = max(0.55, 1.0 - t * 0.42)
+            out_alpha = max(0.0, 1.0 - max(0.0, (t - 0.18) / 0.82))
             shift = total_shift * (1.0 - eased_t)
-            tag = (max(90, sx - out_offset * 0.3), py - bh / 2 - 50 - t * 8,
-                   f"DELIVERED #{popped.msg_id} → CHAT", COLOR_GREEN)
+            tag = (max(96, sx - out_offset * 0.25), py - bh / 2 - 50 - t * 8,
+                   f"✓ DELIVERED #{popped.msg_id} -> CHAT", COLOR_GREEN)
+            self.draw_messaging_pipeline(
+                dequeued=popped, out_off=out_offset, out_scale=out_scale,
+                out_alpha=out_alpha, queue_shift=shift,
+                floating_tag=tag, chevron_phase=chev,
+            )
 
-            self.draw_messaging_pipeline(dequeued=popped, out_off=out_offset,
-                                         out_scale=out_scale, queue_shift=shift,
-                                         floating_tag=tag)
-            if f < SLIDE_FRAMES:
-                self.active_animation = self.after(24, lambda: slide_step(f + 1))
-            else:
-                self.active_animation = None
-                self.draw_messaging_pipeline()
-                self.status_lbl.config(text=f"▸  Msg #{popped.msg_id} delivered to chat. FIFO Head advanced in O(1).")
+        def done():
+            chev = (time.perf_counter() - self._chevron_t0) * 0.9
+            self.draw_messaging_pipeline(chevron_phase=chev)
+            self.status_lbl.config(text=f"▸  Msg #{popped.msg_id} delivered to chat. FIFO Head advanced in O(1).")
+            self._start_messaging_pulse()
 
-        head_step(0)
+        self._run_anim_stages(
+            "messaging", [(0.36, draw_p1), (0.52, draw_p2)],
+            on_complete=done, finalize_fn=self.draw_messaging_pipeline,
+        )
+
+    def _start_messaging_pulse(self):
+        """Smooth continuous conveyor chevron animation for messaging pipeline."""
+        self._stop_pulse()
+        if self.current_tab != "messaging":
+            return
+
+        def pulse():
+            if self.current_tab != "messaging":
+                return
+            elapsed = time.perf_counter() - self._chevron_t0
+            self.draw_messaging_pipeline(chevron_phase=elapsed * 0.9)
+            self.pulse_job = self.after(33, pulse)
+
+        pulse()
 
     # ==========================================================================
     # 4. SEARCH TAB — BUILD & LOGIC (BOTTOM-UP TIDY TRIE VISUALIZATION)
@@ -3506,93 +3543,114 @@ class LinkedInDSASimulator(tk.Tk):
             word = raw.replace("▸", "").strip()
             self._set_search(word)
 
-    # ---- Trie Animations (Cascade Laser & Tip Radiant Bursts) ----------------
+    # ---- Trie Animations (Incremental Edge Laser & Tip Radiant Bursts) -------
     def animate_trie_search(self, query, traversed, is_valid, suggestions):
-        """Sequential laser cascade down Trie branches with arrival shockwaves."""
-        self.cancel_active_animation()
-        self._stop_pulse()
+        """Incremental laser cascade down new Trie edges with arrival shockwave or miss shake."""
         self.last_trie_data = (query, traversed, is_valid, suggestions)
+        prev = self._prev_trie_traversed
+        self._prev_trie_traversed = list(traversed)
 
         if not query:
+            self.cancel_active_animation()
+            self._stop_pulse()
             self.draw_trie_tree(query="", traversed_nodes=[self.trie_engine.root], is_valid=True)
             return
 
-        n_steps = len(traversed)
+        shared = 0
+        while shared < len(prev) and shared < len(traversed) and prev[shared] is traversed[shared]:
+            shared += 1
+        start_idx = max(1, shared)
+        tip_node = traversed[-1]
+        n_hops = max(1, len(traversed) - start_idx)
+        hop_dur = min(0.14, 0.42 / n_hops)
+        stages = []
 
-        def run_step(step_idx):
-            if self.current_tab != "search":
-                return
-            if step_idx < n_steps:
-                curr_traversed = traversed[:step_idx + 1]
-                active_tip = curr_traversed[-1]
-                waves = [(active_tip, 0.45, COLOR_CYAN)]
-                ch_lbl = "ROOT" if active_tip is self.trie_engine.root else ("_" if active_tip.char == " " else active_tip.char.upper())
-                banner = f"TRAVERSING TRIE: '{ch_lbl}' (Depth {step_idx}/{len(query)})"
-                self.draw_trie_tree(query=query, traversed_nodes=curr_traversed,
-                                    is_valid=True, shockwaves=waves,
-                                    active_tip=active_tip,
-                                    banner_tag=(banner, COLOR_CYAN))
-                self.active_animation = self.after(50, lambda: run_step(step_idx + 1))
-            else:
-                tip_burst(0)
+        for step_idx in range(start_idx, len(traversed)):
+            p_node = traversed[step_idx - 1]
+            c_node = traversed[step_idx]
+            prefix_so_far = traversed[:step_idx]
+            ch_lbl = "_" if c_node.char == " " else c_node.char.upper()
 
-        def tip_burst(f):
-            if self.current_tab != "search":
-                return
-            BURST_FRAMES = 18
-            t = f / BURST_FRAMES
-            tip_node = traversed[-1]
+            def make_hop(pn=p_node, cn=c_node, pref_nodes=prefix_so_far, si=step_idx, ch=ch_lbl):
+                def fn(t):
+                    eased = ease_out_quart(t)
+                    cur_nodes = pref_nodes + ([cn] if t >= 0.85 else [])
+                    waves = [(cn, (t - 0.85) / 0.15, COLOR_CYAN)] if t >= 0.85 else []
+                    banner = f"TRAVERSING TRIE: '{ch}'  (Depth {si}/{len(query)})"
+                    self.draw_trie_tree(
+                        query=query, traversed_nodes=cur_nodes,
+                        is_valid=True, shockwaves=waves,
+                        active_tip=cn if t >= 0.85 else pn,
+                        active_edge_beam=(pn, cn, eased),
+                        banner_tag=(banner, COLOR_CYAN),
+                    )
+                return (hop_dur, fn)
 
-            if is_valid:
-                waves = [(tip_node, t, COLOR_YELLOW)]
-                scale = 1.0 + 0.30 * math.sin(t * math.pi)
-                scales = {tip_node: scale}
-                self.draw_trie_tree(query=query, traversed_nodes=traversed,
-                                    is_valid=True, shockwaves=waves,
-                                    node_scales=scales, shimmer_children=True,
-                                    active_tip=tip_node,
-                                    banner_tag=(f"✓ PREFIX MATCH: '{query}' → {len(suggestions)} match(es) in O(L)", COLOR_YELLOW))
-            else:
-                waves = [(tip_node, t, COLOR_RED)]
-                shake_x = math.sin(f * math.pi * 0.9) * 6 * (1.0 - t)
-                self.draw_trie_tree(query=query, traversed_nodes=traversed,
-                                    is_valid=False, shockwaves=waves,
-                                    shake_offset=shake_x, active_tip=tip_node,
-                                    banner_tag=(f"✗ DEAD BRANCH: '{query}' not found in Trie", COLOR_RED))
+            stages.append(make_hop())
 
-            if f < BURST_FRAMES:
-                self.active_animation = self.after(26, lambda: tip_burst(f + 1))
-            else:
-                self.active_animation = None
-                self._start_trie_pulse(query, traversed, is_valid)
+        def make_burst():
+            def fn(t):
+                if is_valid:
+                    waves = [(tip_node, t, COLOR_YELLOW)]
+                    sc = 1.0 + 0.28 * (1.0 - ease_out_bounce(t))
+                    self.draw_trie_tree(
+                        query=query, traversed_nodes=traversed,
+                        is_valid=True, shockwaves=waves,
+                        node_scales={tip_node: sc}, shimmer_children=True,
+                        pulse_phase=1.0, active_tip=tip_node,
+                        banner_tag=(f"✓ PREFIX MATCH: '{query}' -> {len(suggestions)} match(es) in O(L)", COLOR_YELLOW),
+                    )
+                else:
+                    miss_idx = min(len(query) - 1, max(0, len(traversed) - 1))
+                    miss_ch = query[miss_idx]
+                    waves = [(tip_node, t, COLOR_RED)]
+                    shake_x = math.sin(t * math.pi * 6.0) * 7.0 * (1.0 - t)
+                    self.draw_trie_tree(
+                        query=query, traversed_nodes=traversed,
+                        is_valid=False, shockwaves=waves,
+                        shake_offset=shake_x, active_tip=tip_node,
+                        banner_tag=(f"✗ DEAD BRANCH: No edge for '{miss_ch}' in '{query}'", COLOR_RED),
+                    )
+            return (0.42, fn)
 
-        run_step(0)
+        stages.append(make_burst())
+        self._run_anim_stages(
+            "search", stages,
+            on_complete=lambda: self._start_trie_pulse(query, traversed, is_valid),
+            finalize_fn=lambda: self.draw_trie_tree(
+                query=query, traversed_nodes=traversed, is_valid=is_valid,
+                shimmer_children=is_valid, active_tip=tip_node,
+            ),
+        )
 
     def _start_trie_pulse(self, query, traversed, is_valid):
-        """Ambient breathing pulse for active Trie query path."""
+        """Ambient breathing pulse and candidate-branch shimmer for active Trie query path."""
         self._stop_pulse()
         if self.current_tab != "search" or not traversed:
             return
 
+        t0 = time.perf_counter()
+
         def pulse():
             if self.current_tab != "search" or self.last_trie_data is None:
                 return
-            self.pulse_tick += 1
+            elapsed = time.perf_counter() - t0
             tip_node = traversed[-1]
-            t_wave = (math.sin(self.pulse_tick * 0.14) + 1.0) / 2.0
-            scales = {tip_node: 1.0 + 0.12 * t_wave}
+            t_wave = (math.sin(elapsed * 3.4 + math.pi / 2) + 1.0) / 2.0
+            scales = {tip_node: 1.0 + 0.11 * t_wave}
             self.draw_trie_tree(query=query, traversed_nodes=traversed,
                                 is_valid=is_valid, node_scales=scales,
-                                shimmer_children=is_valid,
+                                shimmer_children=is_valid, pulse_phase=t_wave,
                                 active_tip=tip_node)
-            self.pulse_job = self.after(50, pulse)
+            self.pulse_job = self.after(33, pulse)
 
         pulse()
 
     # ---- Trie Drawing (BOTTOM-UP TIDY TREE LAYOUT — ZERO NODE OVERLAP) --------
     def draw_trie_tree(self, query="", traversed_nodes=None, is_valid=True,
                        shockwaves=None, node_scales=None, shake_offset=0,
-                       shimmer_children=False, active_tip=None, banner_tag=None):
+                       shimmer_children=False, pulse_phase=1.0, active_tip=None,
+                       active_edge_beam=None, banner_tag=None):
         if self.current_tab != "search":
             return
         self._begin_scene()
@@ -3607,10 +3665,6 @@ class LinkedInDSASimulator(tk.Tk):
         traversed_set = set(traversed_nodes)
         tip_node = active_tip or (traversed_nodes[-1] if traversed_nodes else None)
         root = self.trie_engine.root
-
-        self.hud_stats_lbl.config(
-            text=f"nodes={self.trie_engine.total_nodes()}  ·  "
-                 f"max_depth={self.trie_engine.max_depth()}  ·  ops={self.op_counter}")
 
         legend_items = [
             (COLOR_YELLOW, "Active Traversal Tip"),
@@ -3660,7 +3714,6 @@ class LinkedInDSASimulator(tk.Tk):
                     chosen = []
             else:
                 if node in traversed_set:
-                    # Keep full active path child + nearby siblings (cap at 5 so layout stays roomy)
                     if len(kids_keys) <= 5:
                         chosen = kids_keys
                     else:
@@ -3738,6 +3791,7 @@ class LinkedInDSASimulator(tk.Tk):
                                       bg_col="#0F172A", fg_col=COLOR_BLUE, border_col=ENGINE_BORDER)
 
         # Draw Edges
+        cand_edge_col = lerp_color("#065F46", COLOR_GREEN, 0.35 + 0.65 * pulse_phase)
         for p_node, c_node in edges:
             if p_node in coords and c_node in coords:
                 px, py = coords[p_node]
@@ -3746,23 +3800,32 @@ class LinkedInDSASimulator(tk.Tk):
                 is_candidate = shimmer_children and p_node == tip_node and c_node not in traversed_set
 
                 if is_path:
-                    self.canvas.create_line(px, py, cx, cy, fill=GLOW_YELLOW, width=5.5)
-                    self.canvas.create_line(px, py, cx, cy, fill=COLOR_YELLOW, width=3.0)
+                    self.canvas.create_line(px, py, cx, cy, fill=GLOW_YELLOW, width=5.5, capstyle=tk.ROUND)
+                    self.canvas.create_line(px, py, cx, cy, fill=COLOR_YELLOW, width=3.0, capstyle=tk.ROUND)
                 elif is_candidate:
-                    self.canvas.create_line(px, py, cx, cy, fill=COLOR_GREEN, width=2.2, dash=(4, 2))
+                    self.canvas.create_line(px, py, cx, cy, fill=cand_edge_col, width=2.3, dash=(5, 3))
                 else:
                     self.canvas.create_line(px, py, cx, cy, fill="#334155", width=1.5)
+
+        # Active Edge Laser Comet during incremental traversal
+        if active_edge_beam is not None:
+            bp, bc, bprog = active_edge_beam
+            if bp in coords and bc in coords:
+                bx1, by1 = coords[bp]
+                bx2, by2 = coords[bc]
+                self._draw_comet_beam(bx1, by1, bx2, by2, bprog, COLOR_CYAN, width=3.2, head_r=4.8)
 
         self._draw_shockwaves(coords, shockwaves)
 
         # Draw Nodes
+        cand_fill = lerp_color("#064E3B", "#047857", pulse_phase)
         for node, (x, y) in coords.items():
             sc = node_scales.get(node, 1.0)
             radius = base_radius * sc
 
             is_trav = node in traversed_set
             is_tip = (node == tip_node)
-            is_candidate = shimmer_children and tip_node and node in tip_node.children.values()
+            is_candidate = shimmer_children and tip_node and node in tip_node.children.values() and not is_trav
 
             if is_tip:
                 if is_valid:
@@ -3775,7 +3838,8 @@ class LinkedInDSASimulator(tk.Tk):
                 self._draw_glow(x, y, radius, COLOR_BLUE, 2)
                 fill, outline, ow = "#0C4A6E", COLOR_BLUE, 2.8
             elif is_candidate:
-                fill, outline, ow = "#064E3B", COLOR_GREEN, 2.0
+                radius *= (1.0 + 0.05 * pulse_phase)
+                fill, outline, ow = cand_fill, cand_edge_col, 2.0
             else:
                 fill, outline, ow = ENGINE_CARD, ENGINE_BORDER, 1.5
 
