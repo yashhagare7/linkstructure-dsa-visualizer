@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="assets/logo.png" alt="LinkStructure DSA Visualizer Logo" width="120" />
+</p>
+
 # LinkedIn Architecture & Data Structures (DSA) Simulator v3.0
 
 An interactive, GPU-accelerated Python desktop visualizer built with **Flet** (Flutter / Skia / Impeller rendering engine) and a **240 FPS** drift-compensated animation pipeline (`4.17ms` frame budget) to demonstrate core data structures in real-time social media architectures.
@@ -23,7 +27,7 @@ py -m unittest test_linkedin_simulator.py -v
 Package the Flet application and Flutter desktop runtime into an independent executable:
 ```bash
 pip install -r requirements.txt "flet[cli]" pyinstaller
-python -m flet.cli pack linkedin_simulator.py --name "LinkedIn_DSA_Simulator" -y
+python -m flet.cli pack linkedin_simulator.py --name "LinkedIn_DSA_Simulator" --icon assets/logo.ico --add-data "assets;assets" -y
 ```
 The resulting executable will be located in:
 ```text

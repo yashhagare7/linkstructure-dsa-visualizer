@@ -12,6 +12,8 @@ Tabs:
 from __future__ import annotations
 
 import random
+import sys
+from pathlib import Path
 
 import flet as ft
 
@@ -47,6 +49,12 @@ from dsa_engine import (
     with_alpha,
 )
 from visualizer_canvas import VisualizerEngine
+
+
+def _resolve_assets_dir() -> Path:
+    """Resolve the bundled or local assets directory across source and PyInstaller runs."""
+    base_dir = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
+    return base_dir / "assets"
 
 
 class LinkedInDSASimulatorApp:
@@ -105,6 +113,9 @@ class LinkedInDSASimulatorApp:
         self.page.window.height = 780
         self.page.window.min_width = 1080
         self.page.window.min_height = 660
+        icon_path = _resolve_assets_dir() / "logo.ico"
+        if icon_path.is_file():
+            self.page.window.icon = str(icon_path)
         self.page.on_keyboard_event = self._on_keyboard_event
         self.page.on_close = self._on_close
 
@@ -407,18 +418,39 @@ class LinkedInDSASimulatorApp:
             except Exception:
                 pass
 
+    def _build_brand_mark(self) -> ft.Control:
+        fallback_badge = ft.Container(
+            content=ft.Text("in", size=17, weight=ft.FontWeight.BOLD, color="#FFFFFF"),
+            width=36,
+            height=36,
+            bgcolor=LI_BLUE,
+            border_radius=ft.BorderRadius.all(8),
+            alignment=ft.Alignment.CENTER,
+        )
+        logo_path = _resolve_assets_dir() / "logo.png"
+        if not logo_path.is_file():
+            return fallback_badge
+        return ft.Container(
+            content=ft.Image(
+                src="logo.png",
+                width=36,
+                height=36,
+                fit=ft.BoxFit.COVER,
+                border_radius=ft.BorderRadius.all(8),
+                semantics_label="LinkStructure DSA Visualizer Logo",
+                error_content=fallback_badge,
+            ),
+            width=36,
+            height=36,
+            border_radius=ft.BorderRadius.all(8),
+            clip_behavior=ft.ClipBehavior.ANTI_ALIAS,
+        )
+
     def _build_layout(self):
         header_card = ft.Container(
             content=ft.Row(
                 controls=[
-                    ft.Container(
-                        content=ft.Text("in", size=17, weight=ft.FontWeight.BOLD, color="#FFFFFF"),
-                        width=34,
-                        height=34,
-                        bgcolor=LI_BLUE,
-                        border_radius=ft.BorderRadius.all(7),
-                        alignment=ft.Alignment.CENTER,
-                    ),
+                    self._build_brand_mark(),
                     ft.Column(
                         controls=[
                             ft.Text("LinkedIn System Architecture", size=15, weight=ft.FontWeight.BOLD, color=LI_TEXT_MAIN),
@@ -1570,5 +1602,6 @@ def main(page: ft.Page):
 
 
 if __name__ == "__main__":
+    assets_dir = _resolve_assets_dir()
     with HighResTimerScope(period_ms=1):
-        ft.run(main)
+        ft.run(main, assets_dir=str(assets_dir) if assets_dir.is_dir() else "assets")
