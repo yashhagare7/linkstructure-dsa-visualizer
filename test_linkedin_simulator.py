@@ -4,6 +4,7 @@ import time
 import unittest
 from unittest.mock import MagicMock
 
+import flet as ft
 import flet.canvas as cv
 
 from dsa_engine import (
@@ -19,6 +20,7 @@ from dsa_engine import (
     lerp_color,
     with_alpha,
 )
+from linkedin_simulator import LinkedInDSASimulatorApp, _resolve_assets_dir
 from visualizer_canvas import VisualizerEngine
 
 
@@ -226,6 +228,19 @@ class TestPerformanceAndVisualizer(unittest.TestCase):
         viz.draw_trie_tree("soft", node_scales={viz.trie_engine.root: 1.05})
         self.assertGreater(len(viz.base_canvas.shapes), 10)
         self.assertLess(len(viz.scene_canvas.shapes), 15)
+
+    def test_app_logo_assets_and_header_brand_mark(self):
+        assets_dir = _resolve_assets_dir()
+        self.assertTrue((assets_dir / "logo.png").is_file())
+        self.assertTrue((assets_dir / "logo.ico").is_file())
+
+        mock_page = MagicMock()
+        app = LinkedInDSASimulatorApp(mock_page)
+        self.assertEqual(mock_page.window.icon, str(assets_dir / "logo.ico"))
+        brand_mark = app._build_brand_mark()
+        self.assertIsInstance(brand_mark, ft.Container)
+        self.assertIsInstance(brand_mark.content, ft.Image)
+        self.assertEqual(brand_mark.content.src, "logo.png")
 
 
 if __name__ == "__main__":
