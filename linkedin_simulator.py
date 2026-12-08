@@ -9,7 +9,7 @@
 #   4. Search Tab    — Trie / Prefix Tree (Typeahead Auto-Complete)
 #
 # v2.0 HIGHLIGHTS:
-#   • Smooth cubic-eased animations on every visualization
+#   • Smooth cubic-eased animations on every visualization (with live speed control)
 #   • Add / Remove users & connections at runtime (Network tab)
 #   • Recursive Trie layout supporting arbitrary traversal depth
 #   • Dot-grid engine background, glow effects, pulsing highlights
@@ -86,6 +86,12 @@ GLOW_PURPLE     = "#6B21A8"
 # ==============================================================================
 # ANIMATION & MATH UTILITIES
 # ==============================================================================
+DEFAULT_ANIMATION_SPEED = 1.0
+ANIMATION_SPEED_MIN = 0.25
+ANIMATION_SPEED_MAX = 2.0
+ANIMATION_SPEED_PRESETS = (0.25, 0.5, 1.0, 1.5, 2.0)
+
+
 def ease_in_out_cubic(t: float) -> float:
     """Cubic ease-in-out for smooth acceleration / deceleration."""
     if t < 0.5:
@@ -553,7 +559,9 @@ class LinkedInDSASimulator(tk.Tk):
         self._anim_finalize       = None
         self._prev_graph_coords   = {}
         self._prev_trie_traversed = []
-        self._chevron_t0          = time.perf_counter()
+        self.animation_speed      = DEFAULT_ANIMATION_SPEED
+        self._chevron_phase       = 0.0
+        self._chevron_last_t      = time.perf_counter()
 
         self._configure_styles()
         self._build_layout()
@@ -917,6 +925,105 @@ class LinkedInDSASimulator(tk.Tk):
 
         tk.Frame(self.right_panel, bg=ENGINE_BORDER, height=1).pack(fill=tk.X)
 
+        # Animation speed control bar (visible across all animated visualizations)
+        self.speed_bar = tk.Frame(self.right_panel, bg=ENGINE_CARD_ALT)
+        self.speed_bar.pack(fill=tk.X)
+        self.speed_bar.bind("<Configure>", self._on_speed_bar_configure)
+
+        self.speed_row = tk.Frame(self.speed_bar, bg=ENGINE_CARD_ALT)
+        self.speed_row.pack(fill=tk.X, padx=12, pady=(6, 2))
+        self.speed_row.columnconfigure(0, weight=1)
+        self.speed_row.columnconfigure(1, weight=0)
+
+        self.speed_left_group = tk.Frame(self.speed_row, bg=ENGINE_CARD_ALT)
+        self.speed_left_group.grid(row=0, column=0, sticky="w")
+
+        tk.Label(
+            self.speed_left_group, text="SPEED", bg=ENGINE_CARD_ALT, fg=TEXT_DIM,
+            font=("Consolas", 8, "bold"),
+        ).pack(side=tk.LEFT, padx=(0, 6))
+
+        self.speed_readout_lbl = tk.Label(
+            self.speed_left_group, text="1.00×", bg="#0F172A", fg=COLOR_CYAN,
+            font=("Consolas", 8, "bold"), padx=7, pady=2,
+            highlightthickness=1, highlightbackground=ENGINE_BORDER,
+        )
+        self.speed_readout_lbl.pack(side=tk.LEFT, padx=(0, 8))
+
+        self.speed_var = tk.DoubleVar(value=DEFAULT_ANIMATION_SPEED)
+        self.speed_scale = tk.Scale(
+            self.speed_left_group,
+            from_=ANIMATION_SPEED_MIN,
+            to=ANIMATION_SPEED_MAX,
+            resolution=0.25,
+            orient=tk.HORIZONTAL,
+            variable=self.speed_var,
+            command=self._on_speed_scale_changed,
+            showvalue=False,
+            length=108,
+            sliderlength=14,
+            width=10,
+            bg=COLOR_BLUE,
+            fg=TEXT_BRIGHT,
+            troughcolor="#0F172A",
+            activebackground=COLOR_CYAN,
+            highlightthickness=0,
+            bd=0,
+            sliderrelief=tk.FLAT,
+            cursor="hand2",
+        )
+        self.speed_scale.pack(side=tk.LEFT)
+
+        self.speed_right_group = tk.Frame(self.speed_row, bg=ENGINE_CARD_ALT)
+        self.speed_right_group.grid(row=0, column=1, sticky="e", padx=(10, 0))
+
+        self.speed_preset_buttons = {}
+        for spd in ANIMATION_SPEED_PRESETS:
+            btn = tk.Button(
+                self.speed_right_group,
+                text=f"{spd:g}×",
+                command=lambda s=spd: self.set_animation_speed(s),
+                font=("Consolas", 8, "bold"),
+                padx=6,
+                pady=1,
+                relief=tk.FLAT,
+                bd=0,
+                highlightthickness=1,
+                cursor="hand2",
+            )
+            btn.pack(side=tk.LEFT, padx=2)
+            self.speed_preset_buttons[spd] = btn
+
+        self.speed_reset_btn = tk.Button(
+            self.speed_right_group,
+            text="Reset",
+            command=self.reset_animation_speed,
+            font=("Segoe UI", 8, "bold"),
+            padx=7,
+            pady=1,
+            relief=tk.FLAT,
+            bd=0,
+            highlightthickness=1,
+            cursor="hand2",
+        )
+        self.speed_reset_btn.pack(side=tk.LEFT, padx=(6, 0))
+
+        self.speed_help_lbl = tk.Label(
+            self.speed_bar,
+            text="",
+            bg=ENGINE_CARD_ALT,
+            fg=TEXT_MUTED,
+            font=("Segoe UI", 8),
+            justify=tk.LEFT,
+            anchor="w",
+        )
+        self.speed_help_lbl.pack(fill=tk.X, padx=12, pady=(0, 5))
+
+        self._speed_compact_layout = False
+        self._refresh_speed_controls(update_status=False)
+
+        tk.Frame(self.right_panel, bg=ENGINE_BORDER, height=1).pack(fill=tk.X)
+
         # Footer status
         self.hud_footer = tk.Frame(self.right_panel, bg=ENGINE_CARD)
         self.hud_footer.pack(fill=tk.X)
@@ -934,6 +1041,83 @@ class LinkedInDSASimulator(tk.Tk):
 
     def _on_footer_configure(self, event):
         self.status_lbl.configure(wraplength=max(240, event.width - 28))
+
+    def _on_speed_bar_configure(self, event):
+        w = event.width
+        self.speed_help_lbl.configure(wraplength=max(240, w - 24))
+        compact = w < int(520 * self.dpi_scale)
+        if compact != self._speed_compact_layout:
+            self._speed_compact_layout = compact
+            self.speed_left_group.grid_forget()
+            self.speed_right_group.grid_forget()
+            if compact:
+                self.speed_left_group.grid(row=0, column=0, sticky="w", pady=(0, 3))
+                self.speed_right_group.grid(row=1, column=0, sticky="w")
+            else:
+                self.speed_left_group.grid(row=0, column=0, sticky="w")
+                self.speed_right_group.grid(row=0, column=1, sticky="e", padx=(10, 0))
+
+    @staticmethod
+    def _format_speed_descriptor(speed: float) -> str:
+        if math.isclose(speed, DEFAULT_ANIMATION_SPEED, abs_tol=1e-6):
+            return "Default"
+        return "Slower" if speed < DEFAULT_ANIMATION_SPEED else "Faster"
+
+    def _on_speed_scale_changed(self, raw_val: str):
+        try:
+            val = float(raw_val)
+        except (TypeError, ValueError):
+            return
+        self.set_animation_speed(val, from_scale=True)
+
+    def reset_animation_speed(self):
+        self.set_animation_speed(DEFAULT_ANIMATION_SPEED)
+
+    def set_animation_speed(self, speed: float, from_scale: bool = False):
+        clamped = max(ANIMATION_SPEED_MIN, min(ANIMATION_SPEED_MAX, round(float(speed) * 4.0) / 4.0))
+        changed = not math.isclose(self.animation_speed, clamped, abs_tol=1e-6)
+        self.animation_speed = clamped
+        if not from_scale and hasattr(self, "speed_var"):
+            if not math.isclose(self.speed_var.get(), clamped, abs_tol=1e-6):
+                self.speed_var.set(clamped)
+        self._refresh_speed_controls(update_status=changed)
+
+    def _refresh_speed_controls(self, update_status: bool = False):
+        spd = self.animation_speed
+        desc = self._format_speed_descriptor(spd)
+        is_default = math.isclose(spd, DEFAULT_ANIMATION_SPEED, abs_tol=1e-6)
+        self.speed_readout_lbl.config(
+            text=f"{spd:.2f}×",
+            fg=COLOR_CYAN if is_default else COLOR_YELLOW,
+        )
+        for preset, btn in self.speed_preset_buttons.items():
+            active = math.isclose(spd, preset, abs_tol=1e-6)
+            btn.config(
+                bg=COLOR_BLUE if active else "#0F172A",
+                fg="#0B1120" if active else TEXT_DIM,
+                activebackground=COLOR_CYAN,
+                activeforeground="#0B1120",
+                highlightbackground=COLOR_CYAN if active else ENGINE_BORDER,
+            )
+        self.speed_reset_btn.config(
+            state=tk.DISABLED if is_default else tk.NORMAL,
+            bg="#0F172A" if is_default else "#1E293B",
+            fg=TEXT_MUTED if is_default else TEXT_BRIGHT,
+            disabledforeground="#475569",
+            activebackground=COLOR_BLUE,
+            activeforeground="#0B1120",
+            highlightbackground=ENGINE_BORDER if is_default else COLOR_BLUE,
+        )
+        self.speed_help_lbl.config(
+            text=(
+                f"Playback: {spd:.2f}× ({desc}) · Default {DEFAULT_ANIMATION_SPEED:.2f}×. "
+                "Adjusts active & upcoming animation steps without changing DSA results."
+            )
+        )
+        if update_status and self.active_animation is None and hasattr(self, "status_lbl"):
+            self.status_lbl.config(
+                text=f"▸  Animation speed set to {spd:.2f}× ({desc}). Applies to current and subsequent visualization steps."
+            )
 
     def _on_splitter_enter(self, event):
         self.splitter_grip.configure(bg=LI_BLUE)
@@ -994,6 +1178,7 @@ class LinkedInDSASimulator(tk.Tk):
         self.last_trie_data = None
         self._prev_trie_traversed = []
         self._hover_xy = None
+        self._chevron_last_t = time.perf_counter()
         self._update_hud_metadata(tab)
 
         if tab == "network":
@@ -1051,8 +1236,15 @@ class LinkedInDSASimulator(tk.Tk):
             self._anim_finalize = None
             fn()
 
+    def _next_chevron_phase(self) -> float:
+        now = time.perf_counter()
+        dt = max(0.0, now - self._chevron_last_t)
+        self._chevron_last_t = now
+        self._chevron_phase += dt * 0.9 * self.animation_speed
+        return self._chevron_phase
+
     def _run_anim_stages(self, tab_name, stages, on_complete=None, finalize_fn=None, tick_ms=16):
-        """Time-based (~60fps) sequential stage runner using time.perf_counter()."""
+        """Time-based (~60fps) sequential stage runner scaled by self.animation_speed."""
         self.cancel_active_animation()
         self._stop_pulse()
         if self.current_tab != tab_name:
@@ -1063,22 +1255,31 @@ class LinkedInDSASimulator(tk.Tk):
         token = self._anim_token
         self._anim_finalize = finalize_fn
         idx = 0
-        stage_start = time.perf_counter()
+        last_now = time.perf_counter()
+        stage_elapsed = 0.0
 
         def step():
-            nonlocal idx, stage_start
+            nonlocal idx, last_now, stage_elapsed
             if token != self._anim_token or self.current_tab != tab_name:
                 return
             now = time.perf_counter()
+            dt = max(0.0, now - last_now)
+            last_now = now
+            stage_elapsed += dt * self.animation_speed
             while idx < len(stages):
                 dur, draw_fn = stages[idx]
-                t = 1.0 if dur <= 0 else min(1.0, (now - stage_start) / dur)
-                if t >= 1.0:
+                if dur <= 0:
                     if idx == len(stages) - 1:
                         draw_fn(1.0)
-                    stage_start = stage_start + dur if dur > 0 else now
+                    idx += 1
+                    continue
+                if stage_elapsed >= dur:
+                    if idx == len(stages) - 1:
+                        draw_fn(1.0)
+                    stage_elapsed -= dur
                     idx += 1
                 else:
+                    t = min(1.0, stage_elapsed / dur)
                     draw_fn(t)
                     self.active_animation = self.after(tick_ms, step)
                     return
@@ -1891,12 +2092,16 @@ class LinkedInDSASimulator(tk.Tk):
         if self.current_tab != "network":
             return
 
-        t0 = time.perf_counter()
+        last_now = time.perf_counter()
+        elapsed = 0.0
 
         def pulse():
+            nonlocal last_now, elapsed
             if self.current_tab != "network" or self.last_mutual_data != (u1, u2, mutuals):
                 return
-            elapsed = time.perf_counter() - t0
+            now = time.perf_counter()
+            elapsed += max(0.0, now - last_now) * self.animation_speed
+            last_now = now
             t_wave = (math.sin(elapsed * 3.0) + 1.0) / 2.0
 
             scales = {}
@@ -2874,12 +3079,16 @@ class LinkedInDSASimulator(tk.Tk):
         if self.current_tab != "feed":
             return
 
-        t0 = time.perf_counter()
+        last_now = time.perf_counter()
+        elapsed = 0.0
 
         def pulse():
+            nonlocal last_now, elapsed
             if self.current_tab != "feed" or not self.feed_engine.tree_nodes:
                 return
-            elapsed = time.perf_counter() - t0
+            now = time.perf_counter()
+            elapsed += max(0.0, now - last_now) * self.animation_speed
+            last_now = now
             t_wave = (math.sin(elapsed * 3.0) + 1.0) / 2.0
             scales = {0: 1.0 + 0.09 * t_wave}
             self.draw_heap_tree(node_scales=scales)
@@ -3268,7 +3477,7 @@ class LinkedInDSASimulator(tk.Tk):
             link_p = ease_out_quart(max(0.0, (t - 0.56) / 0.44))
             waves = [((target_x, py), (t - 0.72) / 0.28, COLOR_BLUE)] if t > 0.72 else []
             tag = (target_x, py - bh / 2 - 50 - t * 8, f"-> ENQUEUED #{msg.msg_id} [TAIL O(1)]", COLOR_CYAN)
-            chev = (time.perf_counter() - self._chevron_t0) * 0.9
+            chev = self._next_chevron_phase()
             self.draw_messaging_pipeline(
                 incoming=msg, in_x=cx, in_scale=scale, in_link_prog=link_p,
                 shockwaves=waves, floating_tag=tag if t > 0.18 else None,
@@ -3276,7 +3485,7 @@ class LinkedInDSASimulator(tk.Tk):
             )
 
         def done():
-            chev = (time.perf_counter() - self._chevron_t0) * 0.9
+            chev = self._next_chevron_phase()
             self.draw_messaging_pipeline(new_tail_docked=True, chevron_phase=chev)
             self.status_lbl.config(text=f"▸  Msg #{msg.msg_id} docked at tail slot {tail}. O(1) append.")
             self._start_messaging_pulse()
@@ -3295,7 +3504,7 @@ class LinkedInDSASimulator(tk.Tk):
         total_shift = bw + sp
 
         def draw_p1(t):
-            chev = (time.perf_counter() - self._chevron_t0) * 0.9
+            chev = self._next_chevron_phase()
             waves = [((sx, py), t, COLOR_GREEN)]
             tag = (sx, py - bh / 2 - 50, f"<- DEQUEUEING #{popped.msg_id} [HEAD O(1)]", COLOR_GREEN)
             self.draw_messaging_pipeline(
@@ -3305,7 +3514,7 @@ class LinkedInDSASimulator(tk.Tk):
             )
 
         def draw_p2(t):
-            chev = (time.perf_counter() - self._chevron_t0) * 0.9
+            chev = self._next_chevron_phase()
             eased_t = ease_in_out_cubic(t)
             eased_out = ease_out_quart(t)
             out_offset = (total_shift + 48) * eased_out
@@ -3321,7 +3530,7 @@ class LinkedInDSASimulator(tk.Tk):
             )
 
         def done():
-            chev = (time.perf_counter() - self._chevron_t0) * 0.9
+            chev = self._next_chevron_phase()
             self.draw_messaging_pipeline(chevron_phase=chev)
             self.status_lbl.config(text=f"▸  Msg #{popped.msg_id} delivered to chat. FIFO Head advanced in O(1).")
             self._start_messaging_pulse()
@@ -3337,11 +3546,12 @@ class LinkedInDSASimulator(tk.Tk):
         if self.current_tab != "messaging":
             return
 
+        self._chevron_last_t = time.perf_counter()
+
         def pulse():
             if self.current_tab != "messaging":
                 return
-            elapsed = time.perf_counter() - self._chevron_t0
-            self.draw_messaging_pipeline(chevron_phase=elapsed * 0.9)
+            self.draw_messaging_pipeline(chevron_phase=self._next_chevron_phase())
             self.pulse_job = self.after(33, pulse)
 
         pulse()
@@ -3629,12 +3839,16 @@ class LinkedInDSASimulator(tk.Tk):
         if self.current_tab != "search" or not traversed:
             return
 
-        t0 = time.perf_counter()
+        last_now = time.perf_counter()
+        elapsed = 0.0
 
         def pulse():
+            nonlocal last_now, elapsed
             if self.current_tab != "search" or self.last_trie_data is None:
                 return
-            elapsed = time.perf_counter() - t0
+            now = time.perf_counter()
+            elapsed += max(0.0, now - last_now) * self.animation_speed
+            last_now = now
             tip_node = traversed[-1]
             t_wave = (math.sin(elapsed * 3.4 + math.pi / 2) + 1.0) / 2.0
             scales = {tip_node: 1.0 + 0.11 * t_wave}
