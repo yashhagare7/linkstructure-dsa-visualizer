@@ -41,6 +41,7 @@ The application features a hybrid split-screen layout (`1220x720` resolution wit
 │ • Interactive Controls & Form Inputs │ • Multi-Ring Glowing Nodes & Active Edges │
 │ • DSA In-Depth Educational Cards     │ • Live HUD: V, E, N, Depth, Big-O Metrics │
 │ • Instant Presets & Event Triggers   │ • Cubic-Eased Frame Animations            │
+│ • Live Speed Control (0.25×–2.00×)   │ • Playback Bar & Reset (1.00× Default)    │
 └──────────────────────────────────────┴───────────────────────────────────────────┘
 ```
 
