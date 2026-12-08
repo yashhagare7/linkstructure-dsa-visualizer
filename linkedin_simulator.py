@@ -2,6 +2,7 @@
 LinkedIn System Architecture & Data Structures (DSA) Simulator  v3.0
 GPU-Accelerated 240 FPS Desktop Application powered by Python + Flet.
 
+
 Tabs:
   1. Network   — Undirected Graph (Adjacency List + Hash Sets)
   2. Feed      — Max-Heap Priority Queue (Complete Binary Tree)
@@ -93,7 +94,6 @@ class LinkedInDSASimulatorApp:
             on_fps_sample=self._on_fps_sample,
             on_hitbox_click=self._on_hitbox_click,
         )
-
         self._build_layout()
         self._switch_tab_view("network")
 
@@ -179,6 +179,7 @@ class LinkedInDSASimulatorApp:
             LI_GREEN: "#BBF7D0",
             LI_BLUE: "#DBEAFE",
         }
+
         return ft.Container(
             content=ft.Row(
                 controls=[
@@ -374,7 +375,6 @@ class LinkedInDSASimulatorApp:
             self.status_lbl.update()
         except Exception:
             pass
-
     def _inc_ops(self):
         self.op_counter += 1
 
@@ -1484,6 +1484,7 @@ class LinkedInDSASimulatorApp:
             ],
         )
 
+
         dsa_card = self._make_dsa_card(
             "Trie / Prefix Tree Traversal",
             [
@@ -1587,6 +1588,7 @@ class LinkedInDSASimulatorApp:
         term = (self.add_term_entry.value or "").strip()
         if not term:
             self._show_toast("Please enter a term to insert.", "#D97706")
+
             return
         self.trie_engine.insert(term)
         self._inc_ops()
